@@ -610,6 +610,21 @@ mod tests {
         assert_eq!(msg.get("payload").unwrap(), &Variant::from(123 * 2));
     }
 
+    /// `stop()` cancels the flows' stop tokens; the next `start()` must hand the nodes (and the
+    /// subflow forwarding tasks) a fresh one, otherwise they exit at once and the restarted
+    /// engine silently processes nothing.
+    #[tokio::test]
+    async fn test_it_should_run_again_after_a_restart() {
+        let flows_json = make_flows_json_that_contains_subflows();
+        let engine = build_test_engine(flows_json).unwrap();
+        for round in 0..3 {
+            let msgs = engine.run_once(1, Duration::from_millis(200)).await.unwrap();
+            assert_eq!(msgs.len(), 1, "round {round}");
+            let msg = msgs[0].as_variant_object();
+            assert_eq!(msg.get("payload").unwrap(), &Variant::from(123 * 2), "round {round}");
+        }
+    }
+
     #[tokio::test]
     async fn test_it_should_json_flows_multiple_times() {
         let flows_json = make_flows_json_that_contains_subflows();

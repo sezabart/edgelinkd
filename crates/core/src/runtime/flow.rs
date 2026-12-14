@@ -132,7 +132,8 @@ struct InnerFlow {
 
     engine: WeakEngine,
 
-    stop_token: CancellationToken,
+    /// Cancelled by `stop()`; `start()` replaces it, since a cancelled token cannot be reset.
+    stop_token: std::sync::Mutex<CancellationToken>,
 
     pub(crate) groups: DashMap<ElementId, Group>,
     pub(crate) nodes: DashMap<ElementId, Arc<dyn FlowNodeBehavior>>,
@@ -312,7 +313,7 @@ impl Flow {
             },
             envs,
             context,
-            stop_token: CancellationToken::new(),
+            stop_token: std::sync::Mutex::new(CancellationToken::new()),
             // groups: HashMap::new(), //   flow_config.groups.iter().map(|g| Group::new_flow_group(config, flow))
         };
         let flow = Flow { inner: Arc::new(inner_flow) };
@@ -582,14 +583,21 @@ impl Flow {
             log::info!("---- Starting Flow (id={})...", self.id());
         }
 
+        // A restarted flow needs a live token: the previous one was cancelled by `stop()`.
+        let stop_token = {
+            let mut token = self.inner.stop_token.lock().expect("flow stop token lock");
+            if token.is_cancelled() {
+                *token = CancellationToken::new();
+            }
+            token.clone()
+        };
+
         if let Some(subflow_state) = &self.inner.subflow_state {
             log::info!("------ Starting the forward tasks of the subflow...");
-            subflow_state.start_tx_tasks(self.inner.stop_token.clone()).await?;
+            subflow_state.start_tx_tasks(stop_token.clone()).await?;
         }
 
-        {
-            self.start_nodes(self.inner.stop_token.clone()).await?;
-        }
+        self.start_nodes(stop_token).await?;
 
         Ok(())
     }
@@ -601,7 +609,7 @@ impl Flow {
             log::info!("---- Stopping Flow (id={})...", self.id());
         }
 
-        self.inner.stop_token.cancel();
+        self.inner.stop_token.lock().expect("flow stop token lock").cancel();
 
         // Wait all subflow senders to stop
         /*
